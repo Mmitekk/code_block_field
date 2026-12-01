@@ -145,15 +145,8 @@
       }
     }
     state.dirty.clear();
-    // Re-render every dirty block from the registry payload (discard changes).
-    state.dirty.forEach(function (instanceId) {
-      const entry = window.codeBlockFieldRegistry[instanceId];
-      if (entry) {
-        Drupal.codeBlockField.render(instanceId, entry.payload);
-      }
-    });
-    state.dirty.clear();
     onToggle(); // turn edit mode off
+    window.location.reload();
   }
 
   // CSS rules injected into each shadow root when editing is enabled.
@@ -171,6 +164,12 @@
     .cbf-editable:focus {
       outline: 2px solid #0071eb;
       background-color: rgba(0, 113, 235, 0.06);
+    }
+    .cbf-target-highlight {
+      outline: 2px solid #ff8a3d !important;
+      outline-offset: 2px !important;
+      background-color: rgba(255, 138, 61, 0.14) !important;
+      box-shadow: 0 0 0 4px rgba(255, 138, 61, 0.22) !important;
     }
     .cbf-editable-image {
       cursor: pointer !important;
@@ -622,6 +621,8 @@
     });
     // Hide any open context menus / alt editors / format toolbar.
     closeAllPopups();
+    closeElementMenu();
+    hideElementQuickBtn();
   }
 
   function attachTextHandlers(el, host) {
@@ -707,8 +708,11 @@
     updateSaveButton();
   }
 
-  function onEditableFocus(host) {
+  function onEditableFocus(host, e) {
     host.classList.add('cbf-host--focused');
+    if (e && e.currentTarget) {
+      showElementQuickBtn(host, e.currentTarget);
+    }
   }
 
   function onEditableBlur() {
@@ -1570,14 +1574,14 @@
     const container = contentDiv ? nearestContentWrapper(img, contentDiv) : null;
     if (container) {
       const containerLabel = elementMenuLabel(container);
-      items.push({ label: Drupal.t('Скопировать код контейнера @tag', { '@tag': containerLabel }), action: function () {
+      items.push({ label: Drupal.t('Скопировать код контейнера @tag', { '@tag': containerLabel }), highlightTarget: container, action: function () {
         copyTextToClipboard(cleanElementForOutput(container).outerHTML).then(function () {
           setHint(Drupal.t('Код контейнера скопирован.'));
         }).catch(function () {
           window.alert(Drupal.t('Не удалось скопировать код в буфер обмена.'));
         });
       } });
-      items.push({ label: Drupal.t('Клонировать контейнер @tag', { '@tag': containerLabel }), action: function () {
+      items.push({ label: Drupal.t('Клонировать контейнер @tag', { '@tag': containerLabel }), highlightTarget: container, action: function () {
         const dup = cleanElementForOutput(container);
         container.insertAdjacentElement('afterend', dup);
         markDirty(host);
@@ -1596,6 +1600,8 @@
       markDirty(host);
     } });
 
+    setHighlightTarget(img);
+
     items.forEach(function (item) {
       if (item.sep) {
         const sep = document.createElement('div');
@@ -1607,6 +1613,9 @@
       btn.type = 'button';
       btn.className = 'cbf-img-context-menu__item' + (item.danger ? ' cbf-img-context-menu__item--danger' : '');
       btn.textContent = item.label;
+      btn.addEventListener('mouseenter', function () {
+        setHighlightTarget(item.highlightTarget || img);
+      });
       btn.addEventListener('click', function (ev) {
         ev.preventDefault();
         ev.stopPropagation();
@@ -1733,6 +1742,7 @@
     document.querySelectorAll('.cbf-img-context-menu, .cbf-alt-editor').forEach(function (el) {
       el.parentNode && el.parentNode.removeChild(el);
     });
+    clearHighlightTarget();
     hideFormatToolbar();
   }
 
@@ -2714,7 +2724,7 @@
     }
     clone.removeAttribute('contenteditable');
     clone.removeAttribute('spellcheck');
-    clone.classList.remove('cbf-editable');
+    clone.classList.remove('cbf-editable', 'cbf-target-highlight');
     clone.querySelectorAll('[contenteditable]').forEach(function (n) {
       n.removeAttribute('contenteditable');
       n.removeAttribute('spellcheck');
@@ -2722,8 +2732,8 @@
     clone.querySelectorAll('.cbf-link-handle, .cbf-img-resize-handle').forEach(function (n) {
       n.parentNode && n.parentNode.removeChild(n);
     });
-    clone.querySelectorAll('.cbf-editable, .cbf-editable-image, .cbf-editable-link, .cbf-editable-bg-image').forEach(function (n) {
-      n.classList.remove('cbf-editable', 'cbf-editable-image', 'cbf-editable-link', 'cbf-editable-bg-image');
+    clone.querySelectorAll('.cbf-editable, .cbf-editable-image, .cbf-editable-link, .cbf-editable-bg-image, .cbf-target-highlight').forEach(function (n) {
+      n.classList.remove('cbf-editable', 'cbf-editable-image', 'cbf-editable-link', 'cbf-editable-bg-image', 'cbf-target-highlight');
     });
     clone.querySelectorAll('[data-cbf-overlay-attached], [data-cbf-link-handle-attached], [data-cbf-bg-image-attached]').forEach(function (n) {
       delete n.dataset.cbfOverlayAttached;
@@ -2780,11 +2790,83 @@
     return null;
   }
 
+  let highlightedTarget = null;
+  let activeQuickTarget = null; // { host, el }
+
+  function clearHighlightTarget() {
+    if (highlightedTarget && highlightedTarget.classList) {
+      highlightedTarget.classList.remove('cbf-target-highlight');
+    }
+    highlightedTarget = null;
+  }
+
+  function setHighlightTarget(el) {
+    if (highlightedTarget === el) {
+      return;
+    }
+    clearHighlightTarget();
+    if (el && el.classList) {
+      el.classList.add('cbf-target-highlight');
+      highlightedTarget = el;
+    }
+  }
+
+  function hideElementQuickBtn() {
+    document.querySelectorAll('.cbf-element-quick-btn').forEach(function (b) {
+      b.parentNode && b.parentNode.removeChild(b);
+    });
+    activeQuickTarget = null;
+  }
+
+  function showElementQuickBtn(host, el) {
+    if (!state.active || !el || !el.getBoundingClientRect) {
+      hideElementQuickBtn();
+      return;
+    }
+    const rect = el.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) {
+      hideElementQuickBtn();
+      return;
+    }
+    let btn = document.querySelector('.cbf-element-quick-btn');
+    if (!btn) {
+      btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'cbf-element-quick-btn';
+      btn.textContent = '⋮';
+      btn.title = Drupal.t('Действия с элементом (копировать / клонировать / удалить)');
+      btn.addEventListener('mouseenter', function () {
+        if (activeQuickTarget) {
+          setHighlightTarget(activeQuickTarget.el);
+        }
+      });
+      btn.addEventListener('mouseleave', function () {
+        if (!document.querySelector('.cbf-element-menu')) {
+          clearHighlightTarget();
+        }
+      });
+      btn.addEventListener('click', function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!activeQuickTarget) {
+          return;
+        }
+        const r = btn.getBoundingClientRect();
+        openElementMenu(activeQuickTarget.host, activeQuickTarget.el, r.right, r.bottom + 4);
+      });
+      document.body.appendChild(btn);
+    }
+    activeQuickTarget = { host: host, el: el };
+    btn.style.left = Math.max(4, Math.min(rect.right - 22, window.innerWidth - 30)) + 'px';
+    btn.style.top = Math.max(4, Math.min(rect.top - 12, window.innerHeight - 30)) + 'px';
+  }
+
   /** Removes any open element context menu. */
   function closeElementMenu() {
     document.querySelectorAll('.cbf-element-menu').forEach(function (m) {
       m.parentNode && m.parentNode.removeChild(m);
     });
+    clearHighlightTarget();
   }
 
   /**
@@ -2794,6 +2876,7 @@
    */
   function openElementMenu(host, el, x, y) {
     closeElementMenu();
+    setHighlightTarget(el);
     const menu = document.createElement('div');
     menu.className = 'cbf-element-menu';
 
@@ -2917,7 +3000,7 @@
           // Close per-block actions dropdowns and the element menu on
           // outside click / Escape.
           document.addEventListener('click', function (e) {
-            if (e.target && e.target.closest && e.target.closest('.cbf-block-actions')) {
+            if (e.target && e.target.closest && (e.target.closest('.cbf-block-actions') || e.target.closest('.cbf-element-quick-btn'))) {
               return;
             }
             closeBlockMenus();
