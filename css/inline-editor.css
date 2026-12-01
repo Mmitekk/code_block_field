@@ -296,6 +296,40 @@ body.cbf-inline-editing {
   color: #a11212;
 }
 
+.cbf-element-menu__item--has-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.cbf-element-menu__arrow {
+  color: #6a6f7a;
+  font-size: 11px;
+}
+
+.cbf-element-menu__sub {
+  background: #f7f8fa;
+  border-top: 1px solid #eceef1;
+  border-bottom: 1px solid #eceef1;
+  padding: 0.2em 0;
+}
+
+.cbf-element-menu__sub-note {
+  padding: 0.2em 1.2em;
+  color: #6a6f7a;
+  font: 11px/1.3 SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 260px;
+}
+
+.cbf-element-menu__sub-item {
+  padding-left: 1.4em;
+  font-size: 12.5px;
+}
+
 /* Floating ⋮ button on the currently focused editable element */
 .cbf-element-quick-btn {
   position: fixed;

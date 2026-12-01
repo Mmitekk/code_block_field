@@ -581,6 +581,7 @@
       el.removeAttribute('contenteditable');
       el.removeAttribute('spellcheck');
       el.classList.remove('cbf-editable');
+      delete el.dataset.cbfTextAttached;
     });
 
     // Remove link handles AND reset the attachment flag so links get
@@ -626,6 +627,10 @@
   }
 
   function attachTextHandlers(el, host) {
+    if (el.dataset.cbfTextAttached) {
+      return;
+    }
+    el.dataset.cbfTextAttached = '1';
     el.setAttribute('contenteditable', 'true');
     el.setAttribute('spellcheck', 'false');
     el.classList.add('cbf-editable');
@@ -1374,14 +1379,34 @@
     while (block.firstChild) {
       newBlock.appendChild(block.firstChild);
     }
-    // Copy over class and style (often the user wants those preserved).
-    if (block.className) {
-      newBlock.className = block.className;
-    }
-    if (block.getAttribute('style')) {
-      newBlock.setAttribute('style', block.getAttribute('style'));
-    }
+    // Preserve attributes (class, style, id, data-*, etc.) except edit flags.
+    Array.from(block.attributes).forEach(function (attr) {
+      if (attr.name === 'contenteditable' || attr.name === 'spellcheck' || attr.name === 'data-cbf-text-attached') {
+        return;
+      }
+      newBlock.setAttribute(attr.name, attr.value);
+    });
     block.parentNode.replaceChild(newBlock, block);
+
+    // Re-attach edit-mode handlers so the new element stays immediately editable.
+    attachTextHandlers(newBlock, currentEditHost);
+    if (activeQuickTarget && activeQuickTarget.el === block) {
+      showElementQuickBtn(currentEditHost, newBlock);
+    }
+    if (highlightedTarget === block) {
+      setHighlightTarget(newBlock);
+    }
+
+    // Keep focus and selection inside the new element so consecutive
+    // heading/block switches work without re-clicking or saving.
+    try {
+      newBlock.focus({ preventScroll: true });
+      const fresh = document.createRange();
+      fresh.selectNodeContents(newBlock);
+      sel.removeAllRanges();
+      sel.addRange(fresh);
+      savedRange = fresh;
+    } catch (e) { /* ignore selection fallback */ }
 
     markDirty(currentEditHost);
     updateToolbarState();
@@ -2735,10 +2760,11 @@
     clone.querySelectorAll('.cbf-editable, .cbf-editable-image, .cbf-editable-link, .cbf-editable-bg-image, .cbf-target-highlight').forEach(function (n) {
       n.classList.remove('cbf-editable', 'cbf-editable-image', 'cbf-editable-link', 'cbf-editable-bg-image', 'cbf-target-highlight');
     });
-    clone.querySelectorAll('[data-cbf-overlay-attached], [data-cbf-link-handle-attached], [data-cbf-bg-image-attached]').forEach(function (n) {
+    clone.querySelectorAll('[data-cbf-overlay-attached], [data-cbf-link-handle-attached], [data-cbf-bg-image-attached], [data-cbf-text-attached]').forEach(function (n) {
       delete n.dataset.cbfOverlayAttached;
       delete n.dataset.cbfLinkHandleAttached;
       delete n.dataset.cbfBgImageAttached;
+      delete n.dataset.cbfTextAttached;
       // Пустой class="" остаётся после снятия cbf-классов — убрать.
       if (!n.getAttribute('class')) {
         n.removeAttribute('class');
@@ -2792,6 +2818,37 @@
 
   let highlightedTarget = null;
   let activeQuickTarget = null; // { host, el }
+  const COPIED_ELEMENT_STORAGE_KEY = 'cbf_copied_element_v1';
+  let copiedElementCache = null; // { html: string, label: string }
+
+  function setCopiedElement(el) {
+    const clean = cleanElementForOutput(el);
+    const payload = {
+      html: clean.outerHTML,
+      label: elementMenuLabel(el),
+    };
+    copiedElementCache = payload;
+    try {
+      window.sessionStorage.setItem(COPIED_ELEMENT_STORAGE_KEY, JSON.stringify(payload));
+    } catch (e) { /* ignore storage quota / private mode */ }
+  }
+
+  function getCopiedElement() {
+    if (copiedElementCache && copiedElementCache.html) {
+      return copiedElementCache;
+    }
+    try {
+      const raw = window.sessionStorage.getItem(COPIED_ELEMENT_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed.html === 'string' && parsed.html.trim() !== '') {
+          copiedElementCache = parsed;
+          return parsed;
+        }
+      }
+    } catch (e) { /* ignore */ }
+    return null;
+  }
 
   function clearHighlightTarget() {
     if (highlightedTarget && highlightedTarget.classList) {
@@ -2834,7 +2891,7 @@
       btn.type = 'button';
       btn.className = 'cbf-element-quick-btn';
       btn.textContent = '⋮';
-      btn.title = Drupal.t('Действия с элементом (копировать / клонировать / удалить)');
+      btn.title = Drupal.t('Действия с элементом (копировать / вставить / клонировать / удалить)');
       btn.addEventListener('mouseenter', function () {
         if (activeQuickTarget) {
           setHighlightTarget(activeQuickTarget.el);
@@ -2902,6 +2959,98 @@
     });
     menu.appendChild(copyBtn);
 
+    const copyElBtn = document.createElement('button');
+    copyElBtn.type = 'button';
+    copyElBtn.className = 'cbf-element-menu__item';
+    copyElBtn.textContent = Drupal.t('Скопировать элемент');
+    copyElBtn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      setCopiedElement(el);
+      copyElBtn.textContent = Drupal.t('Элемент скопирован ✓');
+      setHint(Drupal.t('Элемент скопирован — выберите место и нажмите «Вставить элемент».'));
+      setTimeout(closeElementMenu, 600);
+    });
+    menu.appendChild(copyElBtn);
+
+    const copied = getCopiedElement();
+    if (copied) {
+      const pasteWrap = document.createElement('div');
+      pasteWrap.className = 'cbf-element-menu__paste-wrap';
+
+      const pasteBtn = document.createElement('button');
+      pasteBtn.type = 'button';
+      pasteBtn.className = 'cbf-element-menu__item cbf-element-menu__item--has-sub';
+      pasteBtn.innerHTML = '';
+      const pasteLabel = document.createElement('span');
+      pasteLabel.textContent = Drupal.t('Вставить элемент');
+      const pasteArrow = document.createElement('span');
+      pasteArrow.className = 'cbf-element-menu__arrow';
+      pasteArrow.textContent = '▸';
+      pasteBtn.appendChild(pasteLabel);
+      pasteBtn.appendChild(pasteArrow);
+      pasteWrap.appendChild(pasteBtn);
+
+      const sub = document.createElement('div');
+      sub.className = 'cbf-element-menu__sub';
+      sub.hidden = true;
+
+      if (copied.label) {
+        const preview = document.createElement('div');
+        preview.className = 'cbf-element-menu__sub-note';
+        preview.textContent = copied.label;
+        sub.appendChild(preview);
+      }
+
+      const pasteAt = function (position) {
+        const tpl = document.createElement('template');
+        tpl.innerHTML = copied.html.trim();
+        const node = tpl.content.firstElementChild;
+        if (!node) {
+          closeElementMenu();
+          return;
+        }
+        el.insertAdjacentElement(position, node);
+        closeElementMenu();
+        enableEditing(host);
+        markDirty(host);
+        setHint(Drupal.t('Элемент вставлен — не забудьте «Сохранить».'));
+      };
+
+      const beforeBtn = document.createElement('button');
+      beforeBtn.type = 'button';
+      beforeBtn.className = 'cbf-element-menu__item cbf-element-menu__sub-item';
+      beforeBtn.textContent = Drupal.t('↑ Вставить ДО текущего');
+      beforeBtn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        pasteAt('beforebegin');
+      });
+      sub.appendChild(beforeBtn);
+
+      const afterBtn = document.createElement('button');
+      afterBtn.type = 'button';
+      afterBtn.className = 'cbf-element-menu__item cbf-element-menu__sub-item';
+      afterBtn.textContent = Drupal.t('↓ Вставить ПОСЛЕ текущего');
+      afterBtn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        pasteAt('afterend');
+      });
+      sub.appendChild(afterBtn);
+
+      pasteBtn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        sub.hidden = !sub.hidden;
+        pasteArrow.textContent = sub.hidden ? '▸' : '▾';
+        // Reposition if expanding pushed the menu past the bottom edge.
+        const r = menu.getBoundingClientRect();
+        if (r.bottom > window.innerHeight - 8) {
+          menu.style.top = Math.max(4, window.innerHeight - r.height - 8) + 'px';
+        }
+      });
+
+      pasteWrap.appendChild(sub);
+      menu.appendChild(pasteWrap);
+    }
+
     // <img> has no meaningful "clone next to itself" in most layouts.
     if (tag !== 'img') {
       const cloneBtn = document.createElement('button');
@@ -2913,6 +3062,7 @@
         const dup = cleanElementForOutput(el);
         el.insertAdjacentElement('afterend', dup);
         closeElementMenu();
+        enableEditing(host);
         markDirty(host);
         setHint(Drupal.t('Элемент склонирован — не забудьте «Сохранить».'));
       });
